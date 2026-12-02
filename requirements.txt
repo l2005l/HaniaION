@@ -3,7 +3,7 @@ uvicorn[standard]==0.34.3
 requests==2.32.4
 SQLAlchemy==2.0.41
 psycopg[binary]==3.2.9
-pywebpush==2.0.3
+pywebpush==2.5.0
 cryptography==45.0.4
 
 sgp4==2.25
