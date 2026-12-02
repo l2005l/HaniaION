@@ -1,5 +1,5 @@
 fastapi==0.115.14
-uvicorn[standard]==0.34.3
+uvicorn[standard]==0.55.0
 requests==2.32.4
 SQLAlchemy==2.0.41
 psycopg[binary]==3.2.9
