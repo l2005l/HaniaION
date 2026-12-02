@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import gzip
+import hmac
 import json
 import logging
 import math
 import os
 import re
 import threading
+from contextlib import asynccontextmanager
 import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -218,9 +220,20 @@ if VAPID_KEY_VALID and VAPID_SIGNER is None:
     VAPID_KEY_STATUS = "VAPID private key could not be loaded by pywebpush"
 CRON_SECRET = os.getenv("CRON_SECRET", "").strip()
 ADMIN_SECRET = os.getenv("ADMIN_SECRET", "").strip()
-APP_VERSION = os.getenv("APP_VERSION", "3.4.9").strip()
+APP_VERSION = os.getenv("APP_VERSION", ANDROID_VERSION_NAME).strip()
 
-app = FastAPI(title=APP_NAME)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Let Uvicorn bind PORT immediately; database setup continues in background."""
+    threading.Thread(
+        target=initialize_background_services,
+        name="database-initializer",
+        daemon=True,
+    ).start()
+    yield
+
+
+app = FastAPI(title=APP_NAME, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
@@ -243,14 +256,6 @@ def initialize_background_services() -> None:
         worker.start()
 
 
-@app.on_event("startup")
-def startup_database() -> None:
-    """Let Uvicorn bind PORT immediately; database setup continues in background."""
-    threading.Thread(
-        target=initialize_background_services,
-        name="database-initializer",
-        daemon=True,
-    ).start()
 
 _cache_lock = threading.Lock()
 _cache: dict[str, Any] = {
@@ -334,6 +339,9 @@ def check_rate_limit(client_ip: str) -> None:
 
         recent.append(now)
         _rate_history[client_ip] = recent
+        if len(_rate_history) > 2000:  # drop idle clients so the dict cannot grow without bound
+            for key in [k for k, v in _rate_history.items() if not v or v[-1] <= cutoff]:
+                del _rate_history[key]
 
 
 def candidate_file_names(day: date) -> list[str]:
@@ -597,11 +605,29 @@ def send_push_to_all_for_endpoints(endpoints: list[str], payload: dict[str, Any]
     return stats
 
 
+def _secret_matches(supplied: str | None, expected: str) -> bool:
+    """Constant-time comparison so response timing cannot leak a secret."""
+    return hmac.compare_digest((supplied or "").encode("utf-8"), expected.encode("utf-8"))
+
+
 def require_admin(x_admin_secret: str | None) -> None:
     if not ADMIN_SECRET:
         raise HTTPException(status_code=503, detail="ADMIN_SECRET is not configured")
-    if x_admin_secret != ADMIN_SECRET:
+    if not _secret_matches(x_admin_secret, ADMIN_SECRET):
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def require_cron(authorization: str | None) -> None:
+    if not CRON_SECRET:
+        raise HTTPException(status_code=503, detail="CRON_SECRET is not configured")
+    if not _secret_matches(authorization, f"Bearer {CRON_SECRET}"):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def internal_error(public_message: str, error: Exception, status_code: int = 500) -> HTTPException:
+    """Log the real cause server-side and return a message without internal details."""
+    logger.error("%s (%s): %s", public_message, type(error).__name__, str(error)[:300])
+    return HTTPException(status_code=status_code, detail=public_message)
 
 def next_scheduled_check(now: datetime | None = None) -> str:
     now = now or datetime.now(timezone.utc)
@@ -823,9 +849,9 @@ def satellite_coverage(minutes: int = Query(90, ge=15, le=360)):
     try:
         return build_coverage(minutes_ahead=minutes)
     except requests.RequestException as error:
-        raise HTTPException(status_code=502, detail=f"Satellite source unavailable: {error}") from error
+        raise HTTPException(status_code=502, detail="Satellite source unavailable") from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail=f"Satellite calculation failed: {error}") from error
+        raise HTTPException(status_code=500, detail="Satellite calculation failed") from error
 
 
 _iss_lock = threading.Lock()
@@ -870,7 +896,7 @@ def iss_live_position():
             cached = _iss_cache.get("value")
         if cached:
             return {**cached, "available": False, "cached": True}
-        raise HTTPException(status_code=502, detail=f"ISS position unavailable: {error}") from error
+        raise internal_error("ISS position unavailable", error, 502) from error
 
 
 @app.get("/k69-embed", response_class=HTMLResponse)
@@ -948,13 +974,29 @@ def download_android():
     return RedirectResponse(ANDROID_APK_URL, status_code=302)
 
 
+_apk_lock = threading.Lock()
+_apk_cache: dict[str, Any] = {"expires": 0.0, "available": False}
+
+
+def apk_available() -> bool:
+    """HEAD-check the release APK at most once every 5 minutes instead of on every request."""
+    now = time.time()
+    with _apk_lock:
+        if now < _apk_cache["expires"]:
+            return bool(_apk_cache["available"])
+    try:
+        ok = requests.head(ANDROID_APK_URL, allow_redirects=True, timeout=3).status_code == 200
+        ttl = 300
+    except requests.RequestException:
+        ok, ttl = False, 30
+    with _apk_lock:
+        _apk_cache.update(available=ok, expires=now + ttl)
+    return ok
+
+
 @app.get("/api/app-version")
 def app_version():
-    available = False
-    try:
-        available = requests.head(ANDROID_APK_URL, allow_redirects=True, timeout=5).status_code == 200
-    except requests.RequestException:
-        pass
+    available = apk_available()
     return {
         "platform": "android",
         "version_code": ANDROID_VERSION_CODE,
@@ -977,9 +1019,17 @@ def history(limit: int = Query(default=30, ge=1, le=100)):
 
 @app.post("/api/gnss/sample")
 async def gnss_sample(request: Request):
-    payload = await request.json()
+    check_rate_limit((request.client.host if request.client else "unknown") + ":gnss-sample")
     try:
-        save_gnss_sample(payload["lat_cell"], payload["lon_cell"], payload["score"], payload["accuracy_m"], payload["fix_ratio"])
+        payload = await request.json()
+        lat, lon = float(payload["lat_cell"]), float(payload["lon_cell"])
+        score, accuracy, fix_ratio = float(payload["score"]), float(payload["accuracy_m"]), float(payload["fix_ratio"])
+        values = (lat, lon, score, accuracy, fix_ratio)
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError("non-finite value")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= score <= 100 and 0 <= accuracy <= 100000 and 0 <= fix_ratio <= 1):
+            raise ValueError("value out of range")
+        save_gnss_sample(lat, lon, int(score), accuracy, fix_ratio)
         return {"ok": True}
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="invalid GNSS sample")
@@ -1055,7 +1105,7 @@ def admin_run_now(x_admin_secret: str | None = Header(default=None)):
     try:
         return run_monitor()
     except Exception as error:
-        raise HTTPException(status_code=500, detail=str(error)) from error
+        raise internal_error("Monitor run failed", error) from error
 
 @app.post("/api/admin/test-push")
 def admin_test_push(x_admin_secret: str | None = Header(default=None)):
@@ -1252,14 +1302,20 @@ async def push_unsubscribe(request: Request):
 
 @app.post("/api/monitor/run")
 def monitor_run(authorization: str | None = Header(default=None)):
-    if not CRON_SECRET:
-        raise HTTPException(status_code=503, detail="CRON_SECRET is not configured")
-    if authorization != f"Bearer {CRON_SECRET}":
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    require_cron(authorization)
     try:
         return run_monitor()
     except Exception as error:
-        raise HTTPException(status_code=500, detail=str(error)) from error
+        raise internal_error("Monitor run failed", error) from error
+
+
+def latest_saved_result() -> dict[str, Any] | None:
+    """Newest result stored in the database, used when CDDIS cannot be reached."""
+    try:
+        items = get_history(1)
+    except Exception:
+        return None
+    return items[0] if items else None
 
 
 @app.post("/api/calculate")
@@ -1281,41 +1337,27 @@ def calculate(request: Request):
             result["database"] = {
                 "saved": False,
                 "reason": "database_error",
-                "message": str(database_error)[:240],
+                "message": "database unavailable",
             }
         return result
 
-    except requests.Timeout as error:
+    except requests.RequestException as error:
         with _cache_lock:
             stale = dict(_cache["result"]) if _cache["result"] is not None else None
+        if stale is None:
+            stale = latest_saved_result()
         if stale:
-            stale.update(cached=True, stale=True, stale_reason="החיבור ל-CDDIS ארך יותר מדי זמן; מוצגים הנתונים האחרונים שנשמרו בשרת.")
+            stale.update(cached=True, stale=True, stale_reason="CDDIS לא זמין כרגע; מוצגים הנתונים האחרונים שנשמרו.")
             return stale
-        raise HTTPException(status_code=504, detail="החיבור ל-CDDIS ארך יותר מדי זמן ואין נתונים שמורים.") from error
-
-    except requests.HTTPError as error:
-        status = (
-            error.response.status_code
-            if error.response is not None
-            else 502
-        )
-
-        raise HTTPException(
-            status_code=502,
-            detail=f"שגיאת CDDIS/Earthdata: HTTP {status}",
-        ) from error
-
-    except requests.RequestException as error:
-        raise HTTPException(
-            status_code=502,
-            detail=f"לא ניתן להתחבר ל-CDDIS: {error}",
-        ) from error
+        if isinstance(error, requests.Timeout):
+            raise HTTPException(status_code=504, detail="החיבור ל-CDDIS ארך יותר מדי זמן ואין נתונים שמורים.") from error
+        if isinstance(error, requests.HTTPError):
+            code = error.response.status_code if error.response is not None else 502
+            raise HTTPException(status_code=502, detail=f"שגיאת CDDIS/Earthdata: HTTP {code}") from error
+        raise HTTPException(status_code=502, detail="לא ניתן להתחבר ל-CDDIS.") from error
 
     except Exception as error:
-        raise HTTPException(
-            status_code=500,
-            detail=str(error),
-        ) from error
+        raise internal_error("שגיאה פנימית בחישוב. נסה שוב מאוחר יותר.", error) from error
 
 @app.get("/api/push/diagnostics")
 def push_diagnostics():
@@ -1356,10 +1398,7 @@ def push_diagnostics():
 @app.post("/api/k69/process-due")
 def k69_process_due(authorization: str | None = Header(default=None)):
     """Process due K-69 Push alerts; intended for an external cron/uptime scheduler."""
-    if not CRON_SECRET:
-        raise HTTPException(status_code=503, detail="CRON_SECRET is not configured")
-    if authorization != f"Bearer {CRON_SECRET}":
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    require_cron(authorization)
     if not DATABASE_ENABLED:
         raise HTTPException(status_code=503, detail="DATABASE_URL is not configured")
     if webpush is None or not VAPID_KEY_VALID:

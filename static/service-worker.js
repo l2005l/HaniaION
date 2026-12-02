@@ -1,4 +1,4 @@
-const CACHE_NAME = "haniaion-v3-6-2-field-2";
+const CACHE_NAME = "haniaion-v3-6-3";
 
 const APP_SHELL = [
   "/",
