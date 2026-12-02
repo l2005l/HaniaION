@@ -56,3 +56,10 @@
 - The selected K-69 alerts are now armed immediately on the device with one Push message when scheduling.
 - The Service Worker owns the short countdown for the selected next K cycle, so the Render Free web service does not need to remain awake until 60/30/10/0 seconds.
 - Added acknowledgement/migration support to prevent duplicate server-side alerts after the device is armed.
+
+## Unreleased — reliability and security hardening
+- Tests: known-answer tests for Klobuchar parsing and the RAAM conversion, plus API tests; CI workflow runs them on every PR.
+- Security: constant-time comparison for `CRON_SECRET` / `ADMIN_SECRET`; `/api/gnss/sample` is rate-limited and range-validated; internal error details are logged server-side and no longer returned to clients; the in-memory rate limiter prunes idle clients.
+- Reliability: when CDDIS is unreachable `/api/calculate` falls back to the newest result saved in the database (marked `stale`); `/api/app-version` caches the GitHub APK check for 5 minutes.
+- Monitoring: a failed scheduled BRDC check opens or updates a GitHub issue.
+- Maintenance: FastAPI `lifespan` instead of deprecated `on_event`; service-worker cache name matches 3.6.3; removed tracked `__pycache__` and the obsolete `static/app-release.apk`; DEPLOY/README/render.yaml no longer contradict each other; added Dependabot.

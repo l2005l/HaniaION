@@ -1,5 +1,10 @@
 __pycache__/
 *.py[cod]
 *.apk
+*.aab
 android/.gradle/
 android/app/build/
+android/app/*.jks
+.pytest_cache/
+.venv/
+.env

@@ -1,4 +1,4 @@
-# HaniaION v1.0
+# HaniaION
 
 מערכת ממוקדת לחילוץ קובץ BRDC העדכני, קריאת מקדמי Klobuchar והמרתם לערכי RAAM.
 
@@ -16,7 +16,7 @@
 
 האתר הראשי והחילוץ הידני עובדים גם ללא מסד נתונים וללא Push.
 
-## משתני סביבה בסיסיים ב־Render
+## משתני סביבה בסיסיים (Cloud Run — ראה DEPLOY.md)
 
 חובה לחילוץ BRDC:
 
@@ -50,18 +50,17 @@ mailto:your-email@example.com
 python scripts/generate_vapid_keys.py
 ```
 
-שמור את המפתח הפרטי רק ב־Render. אין להעלות אותו ל־GitHub.
+שמור את המפתח הפרטי בשרת בלבד. אין להעלות אותו ל־GitHub.
 
 ## GitHub Actions — בדיקה כל 3 שעות
 
 ב־GitHub, תחת **Settings → Secrets and variables → Actions**, הוסף:
 
 ```text
-HANIAION_APP_URL=https://haniaion.onrender.com
-HANIAION_CRON_SECRET=<אותו ערך של CRON_SECRET ב-Render>
+CRON_SECRET=<אותו ערך של CRON_SECRET בשרת>
 ```
 
-הקובץ `.github/workflows/monitor.yml` מפעיל את `/api/monitor/run` כל שלוש שעות.
+הקובץ `.github/workflows/monitor-brdc.yml` מפעיל את `/api/monitor/run` כל שלוש שעות.
 
 ## Neon
 
@@ -77,6 +76,15 @@ HANIAION_CRON_SECRET=<אותו ערך של CRON_SECRET ב-Render>
 /api/monitor/status מצב הניטור
 /admin            מסך ניהול
 ```
+
+## בדיקות
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+כשהמוניטור נכשל נפתח אוטומטית Issue בשם "BRDC monitor failing".
 
 ## הערה
 
