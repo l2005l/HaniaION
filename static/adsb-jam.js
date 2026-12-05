@@ -1,10 +1,10 @@
 // v1 — GPS interference as the aircraft report it.
 // Every airliner broadcasts (ADS-B) how sure it is of its own GPS position (NIC). When GPS is jammed or spoofed
 // in an area, the planes flying through it report low NIC: the same method public jamming maps use.
-// Data: open ADS-B (adsb.lol) through sky.hania360.com; military aircraft are not included. A trend, not a measurement.
+// Data: open ADS-B (adsb.fi, adsb.lol) through this server (/api/air/planes); military aircraft are not included. A trend, not a measurement.
 (function () {
   "use strict";
-  const API = "https://sky.hania360.com/api/sky/planes?lat=31.75&lon=35.0&nm=150";
+  const API = "/api/air/planes?lat=31.75&lon=35.0&nm=150"; // this server: same origin, in the browser and in the app
   const BAD_NIC = 7; // below this the position is not trusted to 0.2 NM: the usual line for "GPS degraded"
   const PLACES = [["תל אביב", 32.0853, 34.7818], ["ירושלים", 31.7683, 35.2137], ["חיפה", 32.794, 34.9896], ["באר שבע", 31.252, 34.7915], ["אילת", 29.5577, 34.9519], ["טבריה", 32.7959, 35.53], ["קריית שמונה", 33.2073, 35.57], ["נהריה", 33.0058, 35.0941], ["אשקלון", 31.6688, 34.5743], ["דימונה", 31.07, 35.033], ["ביירות", 33.89, 35.5], ["עמאן", 31.95, 35.93], ["דמשק", 33.51, 36.29], ["קפריסין", 34.92, 33.6], ["סיני", 30.0, 33.8]];
   const box = { la0: 29.2, la1: 34.4, lo0: 32.6, lo1: 37.0 };
@@ -19,7 +19,7 @@
     s.innerHTML = '<div class="if-subhead"><h4>✈️ מה המטוסים מדווחים</h4><small id="ifAirAt">טוען…</small></div>'
       + '<p class="if-air-sum" id="ifAirSum">בודקים את דיוק ה־GPS שמדווחים המטוסים באזור…</p>'
       + '<svg id="ifAirMap" viewBox="0 0 300 340" role="img" aria-label="מפת המטוסים: ירוק GPS תקין, אדום GPS פגוע"></svg>'
-      + '<p class="if-muted if-air-note">כל מטוס נוסעים משדר (ADS-B) עד כמה הוא בטוח במיקום שלו מה־GPS (NIC). כשיש שיבוש או הטעיה באזור, המטוסים שעוברים בו מדווחים על דיוק נמוך. ירוק: תקין, אדום: NIC מתחת ל־7. מקור: נתוני ADS-B פתוחים (adsb.lol). מטוסים צבאיים לא נכללים. זו מגמה, לא מדידה.</p>';
+      + '<p class="if-muted if-air-note">כל מטוס נוסעים משדר (ADS-B) עד כמה הוא בטוח במיקום שלו מה־GPS (NIC). כשיש שיבוש או הטעיה באזור, המטוסים שעוברים בו מדווחים על דיוק נמוך. ירוק: תקין, אדום: NIC מתחת ל־7. מקור: נתוני ADS-B פתוחים (adsb.fi, adsb.lol). מטוסים צבאיים לא נכללים. זו מגמה, לא מדידה.</p>';
     host.appendChild(s);
     const st = el("style"); st.textContent = ".if-air{margin-top:18px;padding-top:14px;border-top:1px solid rgba(127,127,127,.25)}.if-air-sum{font-size:15px;line-height:1.55;margin:6px 0 10px}.if-air svg{width:100%;max-width:420px;display:block;margin:0 auto;background:rgba(127,127,127,.08);border-radius:14px}.if-air-note{font-size:12px;line-height:1.5;margin-top:8px}.if-air .bad{color:#d4473b;font-weight:700}.if-air .good{color:#1f9d6b;font-weight:700}";
     document.head.appendChild(st);
@@ -41,9 +41,13 @@
     svg.innerHTML = h;
   }
 
+  function slim(a) {
+    const ground = a.alt_baro === "ground", ft = typeof a.alt_geom === "number" ? a.alt_geom : typeof a.alt_baro === "number" ? a.alt_baro : 0;
+    return { cs: String(a.flight || "").trim(), r: a.r || "", la: a.lat, lo: a.lon, ft, g: ground ? 1 : 0, nic: typeof a.nic === "number" ? a.nic : null, trk: a.track };
+  }
   function show(j) {
     const sum = document.getElementById("ifAirSum"), at = document.getElementById("ifAirAt"); if (!sum) return;
-    const ac = (j.ac || []).filter((a) => !a.g && typeof a.nic === "number" && a.ft > 1000);
+    const ac = (j.ac || []).map((a) => ("lat" in a ? slim(a) : a)).filter((a) => typeof a.la === "number" && !a.g && typeof a.nic === "number" && a.ft > 1000);
     at.textContent = "עודכן " + new Date(j.t || Date.now()).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
     draw(ac);
     if (ac.length < 3) { sum.textContent = "מעט מדי מטוסים באוויר באזור כרגע כדי לדעת. ננסה שוב בעוד דקה."; return; }
@@ -58,7 +62,7 @@
     if (document.hidden) return;
     fetch(API, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (j && j.ac) { last = j; show(j); } else fail(); }).catch(fail);
   }
-  function fail() { const s = document.getElementById("ifAirSum"); if (s && !last) s.textContent = "נתוני המטוסים לא זמינים כרגע. ננסה שוב בעוד דקה."; }
+  function fail() { const s = document.getElementById("ifAirSum"), at = document.getElementById("ifAirAt"); if (at && !last) at.textContent = "לא זמין"; if (s && !last) s.textContent = "נתוני המטוסים לא זמינים כרגע. ננסה שוב בעוד דקה."; }
 
   function start() { if (!mount()) return; load(); clearInterval(timer); timer = setInterval(load, 60000); document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); }); }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
