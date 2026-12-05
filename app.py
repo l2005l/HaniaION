@@ -858,6 +858,56 @@ _iss_lock = threading.Lock()
 _iss_cache: dict[str, Any] = {"expires": 0.0, "value": None}
 
 
+# Aircraft near a point, from open ADS-B data. The public sources refuse Cloudflare's servers, so the Hania360
+# sites (the sky map, HaniaGo and the jamming card here) get them through this server. Only the fields they need;
+# military aircraft (flagged in the open database) are dropped. Cached per ~5 km cell for 8 seconds.
+_AIR_FIELDS = ("hex", "flight", "r", "t", "lat", "lon", "alt_baro", "alt_geom", "gs", "track", "baro_rate", "geom_rate", "category", "nic", "nac_p", "seen_pos", "dbFlags")
+_air_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_air_lock = threading.Lock()
+_air_calls: dict[str, list[float]] = {}
+
+
+@app.get("/api/air/planes")
+def air_planes(request: Request, lat: float = Query(..., ge=-85, le=85), lon: float = Query(..., ge=-180, le=180), nm: int = Query(80, ge=20, le=150)):
+    cla, clo = round(lat * 20) / 20, round(lon * 20) / 20
+    key, now = f"{cla:.2f},{clo:.2f},{nm}", time.time()
+    with _air_lock:
+        hit = _air_cache.get(key)
+        if hit and now - hit[0] < 8:
+            return hit[1]
+    # the sites ask through Cloudflare, so many people share one address: a wide limit, on calls that miss the cache
+    ip = request.client.host if request.client else "unknown"
+    with _air_lock:
+        stamps = [t for t in _air_calls.get(ip, []) if t > now - 60]
+        if len(stamps) >= 120:
+            raise HTTPException(status_code=429, detail="too many aircraft requests")
+        _air_calls[ip] = stamps + [now]
+    sources = (("adsb.fi", f"https://opendata.adsb.fi/api/v2/lat/{cla:.2f}/lon/{clo:.2f}/dist/{nm}"), ("adsb.lol", f"https://api.adsb.lol/v2/point/{cla:.2f}/{clo:.2f}/{nm}"))
+    why = []
+    for name, url in sources:
+        try:
+            r = requests.get(url, timeout=(4, 8), headers={"User-Agent": "HaniaION/3.6 (+https://gps.hania360.com)", "Accept": "application/json"})
+            why.append(f"{name} {r.status_code}")
+            if not r.ok:
+                continue
+            raw = r.json()
+            rows = raw.get("ac") if isinstance(raw.get("ac"), list) else raw.get("aircraft")
+            if not isinstance(rows, list):
+                continue
+            ac = [{k: a[k] for k in _AIR_FIELDS if k in a} for a in rows if isinstance(a, dict) and not (int(a.get("dbFlags") or 0) & 1)][:300]
+            value = {"src": name, "t": int(now * 1000), "ac": ac}
+            with _air_lock:
+                if len(_air_cache) > 500:
+                    _air_cache.clear()
+                _air_cache[key] = (now, value)
+            return value
+        except Exception as error:  # noqa: BLE001 - one source failing moves on to the next
+            why.append(f"{name} {type(error).__name__}")
+    if hit:
+        return hit[1]
+    raise HTTPException(status_code=503, detail="aircraft unavailable: " + ", ".join(why))
+
+
 @app.get("/api/satellites/iss")
 def iss_live_position():
     """Server-side HTTPS feed shared by the website and Android app."""

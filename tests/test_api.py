@@ -100,3 +100,30 @@ def test_app_version_is_cached(monkeypatch):
     for _ in range(5):
         assert client.get("/api/app-version").json()["available"] is True
     assert len(calls) == 1
+
+
+def test_air_planes_falls_back_and_drops_military(monkeypatch):
+    calls = []
+
+    class R:
+        def __init__(self, status, body):
+            self.status_code, self.ok, self._b = status, status == 200, body
+
+        def json(self):
+            return self._b
+
+    def fake_get(url, **kw):
+        calls.append(url)
+        if "adsb.fi" in url:
+            return R(403, {})
+        return R(200, {"ac": [{"hex": "a", "flight": "ISR762", "lat": 32.4, "lon": 34.1, "alt_baro": 10625, "nic": 8, "extra": 1}, {"hex": "b", "lat": 32, "lon": 34, "dbFlags": 1}]})
+
+    monkeypatch.setattr(app_module.requests, "get", fake_get)
+    app_module._air_cache.clear()
+    r = client.get("/api/air/planes", params={"lat": 32.08, "lon": 34.78})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["src"] == "adsb.lol" and len(j["ac"]) == 1 and "extra" not in j["ac"][0] and j["ac"][0]["flight"] == "ISR762"
+    n = len(calls)
+    client.get("/api/air/planes", params={"lat": 32.081, "lon": 34.781})
+    assert len(calls) == n  # cached for the same cell
