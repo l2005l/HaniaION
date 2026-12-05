@@ -1,4 +1,4 @@
-const CACHE_NAME = "haniaion-v3-6-4";
+const CACHE_NAME = "haniaion-v3-6-5";
 
 const APP_SHELL = [
   "/",
@@ -8,7 +8,7 @@ const APP_SHELL = [
   "/static/gnss-result.css?v=2",
   "/static/interference.css?v=3",
   "/static/interference.js?v=7",
-  "/static/adsb-jam.js?v=1",
+  "/static/adsb-jam.js?v=2",
   "/static/app.js?v=91",
   "/static/wind.css?v=45",
   "/static/wind.js?v=47",
