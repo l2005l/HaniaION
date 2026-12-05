@@ -908,6 +908,38 @@ def air_planes(request: Request, lat: float = Query(..., ge=-85, le=85), lon: fl
     raise HTTPException(status_code=503, detail="aircraft unavailable: " + ", ".join(why))
 
 
+_route_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+@app.get("/api/air/route")
+def air_route(cs: str = Query(..., min_length=3, max_length=10)):
+    """Where a flight comes from and goes to, by its call sign (adsbdb, open data). Cached 12 hours."""
+    cs = re.sub(r"[^A-Z0-9]", "", cs.upper())[:10]
+    now = time.time()
+    with _air_lock:
+        hit = _route_cache.get(cs)
+        if hit and now - hit[0] < 12 * 3600:
+            return hit[1]
+    try:
+        r = requests.get(f"https://api.adsbdb.com/v0/callsign/{cs}", timeout=(4, 8), headers={"User-Agent": "HaniaION/3.6 (+https://gps.hania360.com)", "Accept": "application/json"})
+        fr = (r.json().get("response") or {}).get("flightroute") if r.ok else None
+    except Exception:  # noqa: BLE001 - no route is a normal answer
+        fr = None
+    if not isinstance(fr, dict):
+        return {"cs": cs, "none": True}
+
+    def place(p: Any) -> dict[str, Any]:
+        p = p if isinstance(p, dict) else {}
+        return {"iata": p.get("iata_code") or "", "city": p.get("municipality") or p.get("name") or "", "country": p.get("country_name") or ""}
+
+    value = {"cs": cs, "airline": ((fr.get("airline") or {}).get("name") or ""), "from": place(fr.get("origin")), "to": place(fr.get("destination"))}
+    with _air_lock:
+        if len(_route_cache) > 2000:
+            _route_cache.clear()
+        _route_cache[cs] = (now, value)
+    return value
+
+
 @app.get("/api/satellites/iss")
 def iss_live_position():
     """Server-side HTTPS feed shared by the website and Android app."""

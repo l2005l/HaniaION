@@ -127,3 +127,16 @@ def test_air_planes_falls_back_and_drops_military(monkeypatch):
     n = len(calls)
     client.get("/api/air/planes", params={"lat": 32.081, "lon": 34.781})
     assert len(calls) == n  # cached for the same cell
+
+
+def test_air_route(monkeypatch):
+    class R:
+        ok, status_code = True, 200
+
+        def json(self):
+            return {"response": {"flightroute": {"airline": {"name": "Arkia"}, "origin": {"iata_code": "ETM", "municipality": "Eilat"}, "destination": {"iata_code": "TLV", "municipality": "Tel Aviv"}}}}
+
+    monkeypatch.setattr(app_module.requests, "get", lambda url, **kw: R())
+    app_module._route_cache.clear()
+    j = client.get("/api/air/route", params={"cs": "aiz1846"}).json()
+    assert j["cs"] == "AIZ1846" and j["from"]["iata"] == "ETM" and j["to"]["city"] == "Tel Aviv"
