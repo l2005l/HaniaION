@@ -6,4 +6,4 @@ psycopg[binary]==3.2.9
 pywebpush==2.0.3
 cryptography==45.0.4
 
-sgp4==2.25
+sgp4==2.27
